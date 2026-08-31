@@ -6,10 +6,28 @@ const BotState = {
 };
 
 function toWebClient(url) {
-  const m = url.match(/(https:\/\/[^/]+)\/j\/(\d+)\?(.*)$/);
-  if (!m) return url; // already wc/join
-  const [, host, id, query] = m;
-  return `${host}/wc/join/${id}?${query}&prefer=1&browser=1`;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+
+  // /j/<id> and /s/<id> are launch pages that ask the user to click through to
+  // the browser client; /wc/join/<id> is the client itself.
+  const m = parsed.pathname.match(/^\/(?:j|s|wc\/join)\/(\d+)/);
+  if (!m) return url;
+
+  const webClient = new URL(`${parsed.origin}/wc/join/${m[1]}`);
+  // Carry over the original params (pwd, tk, ...) before forcing browser join.
+  // Rebuilding the URL also drops any #fragment, which would otherwise swallow
+  // the flags below.
+  for (const [k, v] of parsed.searchParams) {
+    webClient.searchParams.set(k, v);
+  }
+  webClient.searchParams.set("prefer", "1");
+  webClient.searchParams.set("browser", "1");
+  return webClient.toString();
 }
 
 function buildLaunchOptions(headless) {

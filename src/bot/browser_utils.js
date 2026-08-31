@@ -61,57 +61,80 @@ async function startParticipantObserver(page) {
 // Enable captions once inside the meeting
 async function enableCaptions(page) {
   try {
-    // 1. Ensure the "More" overflow menu opens; retry if the Captions item is not revealed.
-    const moreButton = page.getByRole("button", { name: "More", exact: true });
-    await moreButton.waitFor({ timeout: 15_000 });
+    // The web client exposes a direct toolbar toggle -- "Show Captions" when
+    // off, "Hide Captions" when already on. The old "More > Captions" menu
+    // path no longer exists, so drive the toggle itself.
+    const hideCaptions = page.getByRole("button", { name: /hide captions/i });
+    const showCaptions = page.getByRole("button", { name: /show captions/i });
 
-    const captionsItem = page.getByLabel("Captions");
-
-    // double click since it doesn't open on the first click
-    await moreButton.dblclick();
-
-    // 2. Click the "Captions" toggle in the menu.
-    await captionsItem.click();
-
-    // brief pause to let the UI register the first click before the second
-    await page.waitForTimeout(300);
-    await captionsItem.click();
-
-    // 3. Detect whether a confirmation toast appears – if so, captions are
-    //    already on and no further action is needed. Otherwise, fall back to
-    //    opening the settings dialog and saving.
-    //    toast wording varies and sometimes truncates the word "captions" –
-    //    match both forms.
-    // Toast may show "captions" or "transcription", and appears twice (alert + visible).
-    // Use .first() to avoid strict-mode errors when multiple matches exist.
-    const toast = page
-      .locator(
-        "text=/you have (enabled|turned on) live (?:captions?|transcription)/i"
-      )
-      .first();
-
-    let toastSeen = false;
-    try {
-      await toast.waitFor({ timeout: 3_000 });
-      toastSeen = true;
-    } catch (err) {
-      // no toast – we'll open settings next
-      console.log(
-        "[captions] toast not seen within timeout; opening settings dialog"
-      );
-      console.warn("[captions] toast wait error:", err.message);
+    if (await hideCaptions.count()) {
+      console.log("💬  Captions already on");
+      return true;
     }
 
-    if (!toastSeen) {
-      // Hit "Save" to save the caption setting.
-      const saveBtn = page.getByRole("button", { name: "Save" });
-      await saveBtn.waitFor({ timeout: 10_000 });
-      await saveBtn.click();
-    }
+    await showCaptions.first().waitFor({ timeout: 15_000 });
+    await showCaptions.first().click();
 
+    // Some accounts show a language/consent dialog before captions start.
+    await page
+      .getByRole("button", { name: /^(save|got it|ok|continue)$/i })
+      .first()
+      .click({ timeout: 3_000 })
+      .catch(() => {}); // no dialog
+
+    await hideCaptions.first().waitFor({ timeout: 10_000 });
     console.log("💬  Captions enabled");
+    return true;
   } catch (err) {
     console.warn("⚠️  Could not enable captions:", err.message);
+
+    // Zoom relabels and reshuffles these controls often, so dump what is
+    // actually on screen -- otherwise the only symptom is an empty transcript.
+    try {
+      const labels = await page.evaluate(() =>
+        [...document.querySelectorAll('[role="menuitem"], [aria-label]')]
+          .map((el) =>
+            (el.getAttribute("aria-label") || el.innerText || "").trim()
+          )
+          .filter((t) => t && t.length < 60)
+          .slice(0, 40)
+      );
+      console.warn("[captions] visible menu/aria labels:", labels);
+    } catch (_) {
+      // page may already be closing
+    }
+    return false;
+  }
+}
+
+// One-shot probe: report which caption-like elements actually exist in the DOM
+// so a markup change can be diagnosed instead of guessed at.
+async function probeCaptionDom(page) {
+  try {
+    const found = await page.evaluate(() => {
+      const hits = [];
+      document
+        .querySelectorAll('[class*="caption" i], [id*="caption" i], [class*="transcript" i], [id*="transcript" i], [class*="subtitle" i], [id*="subtitle" i]')
+        .forEach((el) => {
+          hits.push({
+            tag: el.tagName.toLowerCase(),
+            id: el.id || null,
+            cls: (el.className || "").toString().slice(0, 80) || null,
+            text: (el.innerText || "").trim().slice(0, 60) || null,
+          });
+        });
+      return hits.slice(0, 30);
+    });
+    console.log(
+      `[captions] DOM probe found ${found.length} caption-like elements:`
+    );
+    found.forEach((h) =>
+      console.log(
+        `   <${h.tag}> id=${h.id} class=${h.cls} text=${JSON.stringify(h.text)}`
+      )
+    );
+  } catch (err) {
+    console.warn("[captions] DOM probe failed:", err.message);
   }
 }
 
@@ -125,6 +148,12 @@ async function startCaptionLogging(page) {
       // Remove "CAPTION: " prefix (9 characters) to keep output clean
       console.log(text.slice(9));
       return;
+    }
+
+    // Surface in-page caption diagnostics in the server log. "[captions-debug]"
+    // fires on a 500ms poll, so it stays in the browser console only.
+    if (text.startsWith("[captions]")) {
+      console.log(text);
     }
   });
 
@@ -291,6 +320,7 @@ async function startCaptionLogging(page) {
 
 module.exports = {
   startParticipantObserver,
+  probeCaptionDom,
   startCaptionLogging,
   enableCaptions,
 };

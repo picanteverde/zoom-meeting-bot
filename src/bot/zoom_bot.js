@@ -13,6 +13,7 @@ const {
   startParticipantObserver,
   startCaptionLogging,
   enableCaptions,
+  probeCaptionDom,
 } = require("./browser_utils");
 
 async function runZoomBot(
@@ -22,6 +23,7 @@ async function runZoomBot(
   waitRoomLimitMs = 5 * 60_000
 ) {
   let state = BotState.JOINING_CALL;
+  let failure = null;
   const transition = (next) => {
     state = next;
     console.log(`↪  state → ${state}`);
@@ -71,6 +73,15 @@ async function runZoomBot(
 
   try {
     await page.goto(toWebClient(origUrl), { waitUntil: "domcontentloaded" });
+
+    // Fallback: Zoom sometimes still serves a launch interstitial instead of
+    // the web client. Click through it rather than stalling on the name form.
+    await page
+      .getByRole("link", { name: /join from your browser|launch meeting/i })
+      .first()
+      .click({ timeout: 5000 })
+      .then(() => console.log("↪  clicked through launch interstitial"))
+      .catch(() => {}); // no interstitial: already on the web client
 
     // mute audio, hide video
     await page.waitForTimeout(4000); // wait for buttons to load
@@ -122,9 +133,12 @@ async function runZoomBot(
 
     // handle extracting captions from the webpage
     await startParticipantObserver(page);
-    await enableCaptions(page);
-    const transcriptStartTs = Date.now();
-    await startCaptionLogging(page, transcriptStartTs);
+    const captionsOn = await enableCaptions(page);
+    if (!captionsOn) {
+      failure = "Could not turn on captions - transcript will be empty";
+    }
+    await probeCaptionDom(page);
+    await startCaptionLogging(page);
 
     // handle when the meeting ends
     await page
@@ -136,14 +150,19 @@ async function runZoomBot(
   } catch (err) {
     if (err.message === "waiting_room_timeout") {
       console.warn("⚠️  host never admitted the bot - exiting");
+      failure = "Host never admitted the bot from the waiting room";
     } else {
       console.error("💥  unexpected error:", err);
+      failure = err.message || String(err);
     }
   } finally {
     await browser.close();
     console.log(`🚪  browser closed - final state: ${state}`);
-    return state;
   }
+
+  // NOTE: `return` inside the finally above would discard the failure, so the
+  // outcome is reported here instead. Callers get the reason, not just a state.
+  return { state, error: failure };
 }
 
 if (require.main === module) {
@@ -165,10 +184,17 @@ if (require.main === module) {
     `[bot:${botId}] starting. transcript will be saved to ${transcriptPath}`
   );
 
-  runZoomBot(meetingUrl, transcriptPath, botId).catch((err) => {
-    console.error(`[bot:${botId}] uncaught error:`, err);
-    process.exit(1);
-  });
+  runZoomBot(meetingUrl, transcriptPath, true)
+    .then(({ error }) => {
+      if (error) {
+        console.error(`[bot:${botId}] failed: ${error}`);
+        process.exit(1);
+      }
+    })
+    .catch((err) => {
+      console.error(`[bot:${botId}] uncaught error:`, err);
+      process.exit(1);
+    });
 }
 
 module.exports = { runZoomBot };
