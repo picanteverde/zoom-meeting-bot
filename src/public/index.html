@@ -83,13 +83,39 @@
 
         pollingInterval = setInterval(async () => {
           try {
-            const res = await fetch(`/api/transcript/${botId}`);
-            const transcript = await res.json();
+            const [transcriptRes, botRes] = await Promise.all([
+              fetch(`/api/transcript/${botId}`),
+              fetch(`/api/bot/${botId}`),
+            ]);
+
+            const transcript = await transcriptRes.json();
             renderTranscript(transcript);
+
+            if (botRes.ok) {
+              const bot = await botRes.json();
+              renderStatus(botId, bot);
+              // Stop polling once the bot has reached a terminal state
+              if (bot.status !== "running") clearInterval(pollingInterval);
+            }
           } catch (err) {
-            console.error("Error fetching transcript:", err);
+            console.error("Error polling bot:", err);
           }
         }, 3000);
+      }
+
+      function renderStatus(botId, bot) {
+        if (bot.status === "failed") {
+          transcriptStatus.textContent = `Bot ${botId} failed: ${
+            bot.error || "unknown error"
+          }`;
+          transcriptStatus.style.color = "#c0392b";
+        } else if (bot.status === "finished") {
+          transcriptStatus.textContent = `Bot ${botId} finished`;
+          transcriptStatus.style.color = "";
+        } else {
+          transcriptStatus.textContent = `Bot ID: ${botId}`;
+          transcriptStatus.style.color = "";
+        }
       }
 
       function renderTranscript(transcript) {
